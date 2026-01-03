@@ -1,9 +1,9 @@
 #!/usr/bin/python3
+import argparse
 import subprocess
 import re
 import statistics
 import math
-import sys
 import platform
 import os.path
 import psutil
@@ -30,11 +30,20 @@ def rightstr(s, l):
 	else:
 		return s
 
-if (len(sys.argv) != 4 or int(sys.argv[3]) < 2):
-	exit("Usage:\n" + sys.argv[0] + " base test #runs\nwhere #runs >= 2")
+parser = argparse.ArgumentParser(description='Benchmark tool for Stockfish chess engine')
+parser.add_argument('base', help='Path to baseline Stockfish executable')
+parser.add_argument('test', help='Path to test Stockfish executable')
+parser.add_argument('runs', type=int, help='Number of benchmark runs (>= 2)')
+parser.add_argument('-t', '--threads', type=int, default=1,
+                    help='Number of threads for Stockfish to use (default: 1)')
+args = parser.parse_args()
 
-base, test, diff = [], [], []
-runs = int(sys.argv[3])
+if args.runs < 2:
+	parser.error('runs must be >= 2')
+
+base_results, test_results, diff = [], [], []
+runs = args.runs
+threads = args.threads
 exp = re.compile(br"Nodes/second\s*: (\d+)")
 
 # determine CPU sets to run on
@@ -52,28 +61,30 @@ print("{:>3} {:>10} {:>10} {:>8}".format("run","base","test","diff"))
 
 for i in range(runs):
 	# Start both processes. This is non-blocking.
-	base_process = subprocess.Popen([sys.argv[1],"bench"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+	# bench args: [ttSize] [threads] [limit] [fenFile] [limitType] [evalType]
+	bench_args = ["bench", "16", str(threads)]
+	base_process = subprocess.Popen([args.base] + bench_args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 	psutil.Process(base_process.pid).cpu_affinity(cpuset[i%2])
-	test_process = subprocess.Popen([sys.argv[2],"bench"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+	test_process = subprocess.Popen([args.test] + bench_args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 	psutil.Process(test_process.pid).cpu_affinity(cpuset[(i+1)%2])
 
 	# Wait for processes to finish and grep nps results in their stderr output
-	base.append(int(exp.search(base_process.stderr.read()).group(1)))
-	test.append(int(exp.search(test_process.stderr.read()).group(1)))
+	base_results.append(int(exp.search(base_process.stderr.read()).group(1)))
+	test_results.append(int(exp.search(test_process.stderr.read()).group(1)))
 
-	diff.append(test[i] - base[i])
-	print("{:>3} {:>10n} {:>10n} {:>+8n}".format (i + 1, base[i], test[i], diff[i]))
+	diff.append(test_results[i] - base_results[i])
+	print("{:>3} {:>10n} {:>10n} {:>+8n}".format (i + 1, base_results[i], test_results[i], diff[i]))
 
-base_mean = statistics.mean(base)
-test_mean = statistics.mean(test)
+base_mean = statistics.mean(base_results)
+test_mean = statistics.mean(test_results)
 diff_mean = statistics.mean(diff)
 
-base_sdev = statistics.stdev(base, base_mean) / math.sqrt(runs)
-test_sdev = statistics.stdev(test, test_mean) / math.sqrt(runs)
+base_sdev = statistics.stdev(base_results, base_mean) / math.sqrt(runs)
+test_sdev = statistics.stdev(test_results, test_mean) / math.sqrt(runs)
 diff_sdev = statistics.stdev(diff, diff_mean) / math.sqrt(runs)
 print("\nResult of {:3n} runs\n==================".format(runs))
-print("base ({:<15s}) = {:>10n}  +/- {:n}".format(rightstr(sys.argv[1],15), round(base_mean), round(Quantile(0.975) * base_sdev)))
-print("test ({:<15s}) = {:>10n}  +/- {:n}".format(rightstr(sys.argv[2],15), round(test_mean), round(Quantile(0.975) * test_sdev)))
+print("base ({:<15s}) = {:>10n}  +/- {:n}".format(rightstr(args.base,15), round(base_mean), round(Quantile(0.975) * base_sdev)))
+print("test ({:<15s}) = {:>10n}  +/- {:n}".format(rightstr(args.test,15), round(test_mean), round(Quantile(0.975) * test_sdev)))
 print("{:22s} = {:>+10n}  +/- {:n}".format("diff", round(diff_mean), round(Quantile(0.975) * diff_sdev)))
 print("\nspeedup        = {:>+6.4f}".format(diff_mean / base_mean))
 print("P(speedup > 0) = {:>7.4f}".format(CDF(diff_mean / diff_sdev)))
